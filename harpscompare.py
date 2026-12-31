@@ -196,7 +196,98 @@ def compare_spec_to_raw(specfilename,rawfilename,lamb,lamb_range = [],
             plt.xlabel("Wavelength (Angstroms)")
     plt.subplots_adjust(hspace=0.5)
     plt.show()
-    
+
+
+def compare_spec_to_rawV2(specfilename,rawfilename,lamb,lamb_range = [],
+                          spec_countmin=-1,spec_countmax=-1,raw_countmin=-1,raw_countmax=-1,
+                          order_shift=0,multi_order=True,doppler_shift=True):
+    # Open spectral and raw image files
+    specfits = fits.open(specfilename)
+    rawfits = fits.open(rawfilename)
+    wave = specfits[1].data[0][0]
+    arr1 = specfits[1].data[0][1]
+
+    # Real DRS wavelength grid (orders x pixels, Angstroms, observer frame) from the spectrum header
+    hdr = specfits[0].header
+    # if 'HIERARCH ESO DRS CAL TH DEG LL' not in hdr:
+    #     raise KeyError("Spectrum header has no HIERARCH ESO DRS CAL TH COEFF LL* wavelength solution")
+    deg = hdr['HIERARCH ESO DRS CAL TH DEG LL']
+    n_ord = 72
+    x = np.arange(4096)
+    wavegrid = np.empty((n_ord,4096))
+    for o in range(n_ord):
+        c = [hdr[f'HIERARCH ESO DRS CAL TH COEFF LL{(deg+1)*o+k}'] for k in range(deg+1)]
+        wavegrid[o] = np.polynomial.polynomial.polyval(x,c)
+    npix = wavegrid.shape[1]
+
+    # Find the spectral order for the desired wavelength so we can look at the right part of the CCD
+    order_info = find_order(lamb,order_shift)
+    n_orders = len(order_info)
+    if not multi_order:
+        n_orders = 1
+
+    # Locate the spike peak in the 1-D spectrum: max within +/-0.1 A of lamb, refined by a parabola
+    marker_x = lamb*10
+    near = np.where(np.abs(wave - lamb*10) < 0.1)[0]
+    if len(near) > 0:
+        i = near[np.argmax(arr1[near])]
+        sl = slice(max(i-2,0), i+3)
+        a,b,cc = np.polyfit(wave[sl], arr1[sl], 2)
+        vertex = -b/(2*a)
+        marker_x = vertex if (a < 0 and wave[sl][0] <= vertex <= wave[sl][-1]) else wave[i]
+
+    # Upper panel: 1-D spectrum
+    plt.subplot(n_orders+1,1,1)
+    if (spec_countmin==-1):
+        spec_countmin = np.mean(arr1)-2*np.std(arr1)
+        spec_countmax = np.mean(arr1)+6*np.std(arr1)
+    if (raw_countmin==-1):
+        raw_countmin = spec_countmin
+        raw_countmax = spec_countmax
+    plt.plot(wave,arr1)
+    marker, = plt.plot([marker_x, marker_x],[spec_countmin, spec_countmax],':')
+    plt.ylim([spec_countmin,spec_countmax])
+    plt.title(hdr['ARCFILE'])
+    specax = plt.gca()
+
+    # Lower panel(s): raw CCD orders
+    for order in range(n_orders):
+        (ccd,starty,endy,lam_start,lam_end,lam_mid) = order_info[order]
+
+        # Match grid row by nearest mid-wavelength (avoids relying on order numbering)
+        o = int(np.argmin(np.abs(wavegrid[:,npix//2] - lam_mid*10)))
+        lam = wavegrid[o].copy()
+
+        # Doppler-shift into star's reference frame (-berv); doppler() works in nm
+        if (doppler_shift):
+            lam = doppler(lam/10,-hdr['HIERARCH ESO DRS BERV'])*10
+
+        # Pixel edges: midpoints between centres, ends extrapolated half a pixel
+        edges = np.concatenate([[lam[0]-(lam[1]-lam[0])/2],
+                                (lam[:-1]+lam[1:])/2,
+                                [lam[-1]+(lam[-1]-lam[-2])/2]])
+
+        im = rawfits[ccd].data
+        n_disp,n_cross = im.shape
+        data = np.flip(im.T,axis=1)
+        y_edges = np.arange(n_cross+1)+0.5
+
+        plt.subplot(n_orders+1,1,order+2,sharex=specax)
+        plt.pcolormesh(edges,y_edges,data,shading='flat',rasterized=True,
+                       vmin=raw_countmin+np.min(im),vmax=raw_countmax+np.min(im))
+        plt.axvline(marker_x,color=marker.get_color(),linestyle=':')
+        plt.gca().invert_yaxis()
+        plt.ylim(starty,endy)
+        if (lamb_range):
+            plt.xlim(lamb_range[0]*10,lamb_range[1]*10)
+        else:
+            plt.xlim(edges.min(),edges.max())
+        plt.title(Path(rawfilename).name)
+        if (order == n_orders-1):
+            plt.xlabel("Wavelength (Angstroms)")
+    plt.subplots_adjust(hspace=0.5)
+    plt.show()
+
 
 def plot_raw_image(specfilename,rawfilename,lamb,lamb_range = [],countmin=-1,countmax=-1):
     specfits = fits.open(specfilename)
